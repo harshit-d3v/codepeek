@@ -1,0 +1,5 @@
+Package {
+    name: "codepeek"
+    version: "0.1.1"
+    ffi: Ffi { symbols: ["cp_*"] }
+}

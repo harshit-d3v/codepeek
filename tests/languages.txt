@@ -1,0 +1,11 @@
+rust|rs|fn login() {}
+go|go|package main\nfunc login() {}
+java|java|class Demo { void login() {} }
+c|c|void login(void) {}
+cpp|cpp|void login() {}
+php|php|<?php function login() {}
+ruby|rb|def login\nend
+kotlin|kt|fun login() {}
+swift|swift|func login() {}
+c_sharp|cs|class Demo { void login() {} }
+dart|dart|void login() {}

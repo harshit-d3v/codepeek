@@ -1,0 +1,32 @@
+namespace codepeek
+
+priv fn copy_out(s: str, mut dest: [u8]) -> u64 {
+    if dest.len() >= s.len() {
+        for i in 0..s.len() { dest[i] = s.byte(i) }
+    }
+    s.len()
+}
+
+@export("cp_run")
+pub fn run(op: [u8], data: [u8], mut dest: [u8]) -> u64 {
+    let mode = std.text.from_utf8_slice(op) ?? ""
+    let s = std.text.from_utf8_slice(data) ?? ""
+    let result = match mode {
+        "shortest" | "strong" | "weak" => routes(mode,s),
+        "hybrid" => hybrid(s),
+        "terms" => std.json.encode(terms(s)),
+        "context" => context(s),
+        "migration" => migration(s),
+        "layout" => neighborhood(s),
+        "graph_sql" => graph_query(s),
+        "graph" => graph(s),
+        "ast" => std.json.encode(analyze(std.json.decode<Vec<Event>>(s) ?? [])),
+        "relation" => relationship_sql(s),
+        "query" => query(s),
+        "symbol_query" => symbol_query(s),
+        "hash" => std.text.show(std.hash.xxh64(data, 0)),
+        "lang" => language(s),
+        _ => std.json.encode(parse(mode, s)),
+    }
+    copy_out(result, mut dest)
+}

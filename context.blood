@@ -1,0 +1,65 @@
+namespace codepeek
+
+/// Lexical expansion only. Input is case folded by the host.
+pub fn terms(q: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for w in q.replace("?"," ").replace("."," ").split(" ") {
+        if w.len()<2 || words.contains(w) { continue }
+        match w {
+            "how" | "does" | "the" | "work" | "flow" | "where" | "is" | "are" | "what" | "and" => {},
+            "authentication" | "auth" | "login" | "signin" => {
+                if !words.contains("login") {
+                    words.push("login")
+                    words.push("auth")
+                    words.push("signin")
+                    words.push("session")
+                    words.push("token")
+                }
+            },
+            _ => words.push(w.clone()),
+        }
+        if words.len()>=12 { break }
+    }
+    words
+}
+
+@derive(std.Json)
+pub struct Snippet {
+    path: str, line: u64, end: u64, source: str, reason: str
+}
+@derive(std.Json)
+pub struct Request { budget: u64, snippets: Vec<Snippet> }
+@derive(std.Json)
+pub struct Context { estimated_tokens: u64, snippets: Vec<Snippet> }
+
+pub fn select_context(req: Request) -> Context {
+    let seen: Set<str> = Set.new()
+    let result = Context { estimated_tokens:0,snippets:[] }
+    for item in req.snippets {
+        if item.source.is_empty() || !seen.insert(item.source.clone()) { continue }
+        let overhead = 12+(item.path.len()+item.reason.len()+3)/4
+        let remaining = req.budget-result.estimated_tokens
+        if remaining <= overhead { continue }
+        let size = std.num.min(item.source.len(),(remaining-overhead)*4)
+        let cut = item.source.floor_char_boundary(size)
+        if cut==0 { continue }
+        let source = item.source[0..cut].clone()
+        let last = item.line + source.split("\n").len()-1
+        result.estimated_tokens += overhead+(cut+3)/4
+        result.snippets.push(Snippet { path:item.path.clone(),line:item.line,end:last,
+            source:source.clone(),reason:item.reason.clone() })
+    }
+    result
+}
+
+pub fn context(input: str) -> str {
+    let req = std.json.decode<Request>(input) ?? Request { budget:0,snippets:[] }
+    std.json.encode(select_context(req))
+}
+
+test "budget and expansion" {
+    assert terms("how does authentication work?").contains("login")
+    let r = Request { budget:15,snippets:[Snippet { path:"a",line:1,end:1,source:"abcdefghijk",reason:"b" }] }
+    assert select_context(r).estimated_tokens <= 15
+    assert select_context(r).snippets[0].source == "abcdefgh"
+}

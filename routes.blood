@@ -1,0 +1,75 @@
+namespace codepeek
+
+/// Predecessors from BFS give the minimum number of directed import hops.
+pub fn shortest_path(net: Network, target: str) -> Vec<str> {
+    let parents: Map<str,str> = Map.new()
+    let path: Vec<str> = []
+    for step in walk(net) {
+        parents.insert(step.path.clone(),step.via.clone())
+        if step.path != target { continue }
+        let backwards: Vec<str> = []
+        let current = target.clone()
+        while !current.is_empty() {
+            backwards.push(current.clone())
+            current = parents.get(current) ?? ""
+        }
+        while !backwards.is_empty() { path.push(backwards.pop() ?? "") }
+        break
+    }
+    path
+}
+
+/// For full component listings roots contains every indexed file, including
+/// those with neither incoming nor outgoing imports.
+pub fn components(net: Network, strong: bool) -> Vec<Vec<str>> {
+    let groups: Vec<Vec<str>> = []
+    let seen: Set<str> = Set.new()
+    let both: Map<str,Vec<str>> = Map.new()
+    if strong {
+        groups = cycles(net.edges)
+        for group in groups {
+            for member in group { let _ = seen.insert(member.clone()) }
+        }
+    } else {
+        for edge in net.edges {
+            connect(mut both, edge.source, edge.target)
+            connect(mut both, edge.target, edge.source)
+        }
+    }
+    for root in net.roots {
+        if seen.contains(root) { continue }
+        let group: Vec<str> = []
+        visit(root,both,mut seen,mut group)
+        group.sort()
+        groups.push(move group)
+    }
+    groups
+}
+
+pub fn routes(mode: str, input: str) -> str {
+    let net = std.json.decode<Network>(input) ?? Network { edges:[],roots:[],depth:0,cycles:false }
+    if mode=="shortest" {
+        if net.roots.len()!=2 { return "[]" }
+        let destination = net.roots.pop() ?? ""
+        return std.json.encode(shortest_path(net,destination))
+    }
+    std.json.encode(components(net,mode=="strong"))
+}
+
+test "shortest route respects depth and direction" {
+    let n = Network { roots:["a"],depth:1,cycles:false,edges:[
+        Edge {source:"a",target:"b"},Edge {source:"b",target:"a"},Edge {source:"b",target:"c"}] }
+    assert shortest_path(n,"c").is_empty()
+    assert shortest_path(n,"a").len()==1
+    n.depth=2
+    assert shortest_path(n,"c")[1]=="b"
+    n.roots=["c"]
+    assert shortest_path(n,"a").is_empty()
+}
+
+test "components include isolated files" {
+    let n = Network { roots:["a","b","c","d"],depth:1,cycles:false,edges:[
+        Edge {source:"a",target:"b"},Edge {source:"b",target:"a"},Edge {source:"b",target:"c"}] }
+    assert components(n,false).len()==2
+    assert components(n,true).len()==3
+}

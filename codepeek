@@ -1,0 +1,234 @@
+#!/usr/bin/env -S python3 -I
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE / ".deps")]
+from adapter import connect, core, index, lookup, relationship
+
+
+def main():
+    p = argparse.ArgumentParser(prog="codepeek")
+    p.add_argument(
+        "command",
+        choices="init index embed semantic watch benchmark ui help doctor stats status mcp context explain prefix map regex text search symbols definition callers references callees dependencies dependents unused impact cycles graph components shortest version".split(),
+    )
+    p.add_argument("query", nargs="?", default="")
+    p.add_argument("--dynamic", action="store_true", help="MCP: expose one compact batch tool")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--limit", type=int, default=None, choices=range(1, 501), metavar="1..500")
+    p.add_argument("--ollama-port", type=int, default=11434)
+    p.add_argument("--dimensions", type=int)
+    p.add_argument("--offset", type=int, default=0)
+    for flag in ("lang", "kind", "path", "file"):
+        p.add_argument("--" + flag, default="")
+    for flag in ("quiet", "rebuild", "no-color"):
+        p.add_argument("--" + flag, action="store_true")
+    p.add_argument("--depth", type=int, default=None)
+    p.add_argument("--to", help="destination of shortest import path")
+    p.add_argument("--max-nodes", type=int, default=10000)
+    p.add_argument("--strong", action="store_true", help="list strongly connected components")
+    p.add_argument("--format", choices=["json", "dot", "mermaid"], default="json")
+    p.add_argument("--tokens", type=int, default=None)
+    p.add_argument(
+        "--mode",
+        choices="balanced minimal deep signatures implementation tests dependencies".split(),
+        default="balanced",
+    )
+    p.add_argument("--config")
+    p.add_argument("--poll", action="store_true", help="force polling during watch")
+    p.add_argument("--cache", help="external index directory")
+    p.add_argument(
+        "--include-sensitive", action="store_true", help="allow sensitive filenames during index"
+    )
+    p.add_argument("--model")
+    p.add_argument("--mixed", action="store_true", help="benchmark a four-language repository")
+    a = p.parse_args()
+    if a.dynamic and a.command != "mcp":
+        p.error("--dynamic requires mcp")
+    if a.command == "help":
+        return p.format_help()
+    from settings import settings, watch
+
+    cfg = settings(a.config)
+    if a.tokens is None:
+        a.tokens = cfg["default_token_budget"]
+    if a.limit is None:
+        a.limit = cfg["max_results"]
+    if a.depth is None:
+        a.depth = cfg["max_depth"]
+    if a.command == "doctor":
+        from syntax import parser
+
+        parser("python")
+        sqlite3.connect(":memory:").execute("create virtual table probe using fts5(x)")
+        return json.dumps(
+            dict(sqlite=sqlite3.sqlite_version, fts5=True, blood=core("lang", b"blood") == "blood")
+        )
+    if (
+        not 1 <= a.tokens <= 64000
+        or not 0 <= a.depth <= 100
+        or not 0 <= a.offset <= 1000000
+        or not 1 <= a.ollama_port <= 65535
+        or (a.dimensions is not None and not 1 <= a.dimensions <= 8192)
+        or len(a.query) > 1024
+    ):
+        p.error("invalid query bounds")
+    cmd, q = a.command, a.query
+    if os.name == "nt":
+        # PowerShell completes paths as .\src\app.py, the index stores src/app.py.
+        names = ["path", "file", "to"]
+        if cmd in ("symbols", "dependencies", "dependents", "impact", "shortest"):
+            names.append("query")
+        for name in names:
+            value = getattr(a, name)
+            setattr(a, name, value and value.replace("\\", "/").removeprefix("./"))
+        q = a.query
+    if cmd == "benchmark":
+        from bench import bench
+
+        if q not in ("", "100", "1000", "10000", "100000"):
+            p.error("choose 100, 1000, 10000 or 100000")
+        return json.dumps(bench(int(q or 100), mixed=a.mixed))
+    if cmd == "version":
+        return "0.1.1"
+    root = Path(q if q and cmd == "index" else a.repo).resolve(strict=True)
+    db = connect(root, cmd in ("init", "index", "watch", "embed"), a.cache)
+    if cmd in ("embed", "semantic"):
+        import http.client
+
+        import vectors
+
+        try:
+            if not a.model:
+                raise ValueError("specify --model with a locally installed tag")
+            provider = vectors.Ollama(a.model, a.ollama_port, a.dimensions)
+            if cmd == "embed":
+                return json.dumps(vectors.embed(db, root, provider))
+            return json.dumps(vectors.search(db, q, provider, a.limit, a.offset))
+        except (
+            KeyError,
+            TypeError,
+            IndexError,
+            OverflowError,
+            AttributeError,
+            ValueError,
+            OSError,
+            http.client.HTTPException,
+            sqlite3.OperationalError,
+        ) as e:
+            if cmd == "embed":
+                raise ValueError("embedding failed, check --model and local Ollama") from e
+            print("semantic unavailable, using lexical search", file=sys.stderr)
+            return json.dumps(lookup(db, "search", q, a.limit, a.offset))
+    if cmd == "watch":
+        watch(db, root, cfg, a.quiet, poll=a.poll)
+        sys.exit(0)
+    if cmd in ("shortest", "components"):
+        from route_adapter import query_routes
+
+        rows = query_routes(db, a)
+        if a.json:
+            return json.dumps(rows, ensure_ascii=False)
+        if cmd == "shortest":
+            return " → ".join(rows) if rows else "No route within depth limit"
+        return "\n".join(", ".join(group) for group in rows)
+    if cmd == "ui":
+        from desktop import Desktop, tk
+
+        try:
+            Desktop(db, root).window.mainloop()
+        except tk.TclError as e:
+            raise RuntimeError("desktop display unavailable") from e
+        sys.exit(0)
+    if cmd == "mcp":
+        from protocol import serve
+
+        serve(db, root, dynamic=a.dynamic)
+        sys.exit(0)
+    if cmd == "init":
+        result = {"root": str(root)}
+    elif cmd == "index":
+        result = index(
+            db,
+            root,
+            a.rebuild,
+            cap=cfg["max_file_size_mb"] * 1048576,
+            quiet=a.quiet,
+            include_sensitive=a.include_sensitive,
+        )
+    elif cmd in ("stats", "status", "map"):
+        from retrieval import report
+
+        result = report(db, cmd, a.limit, a.offset)
+        if cmd == "map" and not a.json:
+            return "# Repository map\n" + "\n".join(
+                f"- {r['path']} ({r['lang']})  {r['api'] or ''}  imports {r['imports'] or ''}"
+                for r in result
+            )
+    elif cmd in ("context", "explain"):
+        from retrieval import retrieve
+
+        result = retrieve(db, root, q, a.tokens, a.mode, a.limit)
+        if not a.json:
+            return f"~{result['estimated_tokens']} tokens\n" + "\n".join(
+                f"## {r['path']}:{r['line']} ({r['reason']})\n{r['source']}" for r in result["snippets"]
+            )
+    else:
+        if (
+            cmd
+            in "callers references callees dependencies dependents unused impact cycles graph".split()
+        ):
+            result = relationship(db, cmd, q, a.limit, a.offset, a.depth)
+            if cmd == "graph" and a.format != "json":
+                if a.format == "dot":
+                    return (
+                        "digraph {\n"
+                        + "".join(
+                            json.dumps(e["source"]) + " -> " + json.dumps(e["target"]) + ";\n"
+                            for e in result
+                        )
+                        + "}"
+                    )
+                ids = {v: i for i, v in enumerate(sorted({v for e in result for v in e.values()}))}
+                import html
+
+                return (
+                    "flowchart LR\n"
+                    + "".join(f'n{i}["{html.escape(v)}"]\n' for v, i in ids.items())
+                    + "".join("n%d --> n%d\n" % (ids[e["source"]], ids[e["target"]]) for e in result)
+                )
+            return json.dumps(result, ensure_ascii=False, indent=None if a.json else 2)
+        result = lookup(db, cmd, q, a.limit, a.offset, a.lang, a.kind, a.path, a.file)
+    if cmd == "definition" and not result and not a.offset and not a.quiet and not a.json:
+        from adapter import suggest
+
+        for row in suggest(db, q, lang=a.lang, kind=a.kind, path=a.path, file=a.file):
+            print(f"Suggested {row['qualified']} at {row['path']}:{row['line']}", file=sys.stderr)
+    if a.json or isinstance(result, dict):
+        return json.dumps(result, ensure_ascii=False, indent=None if a.json else 2)
+    return "\n".join(
+        f"{r['path']}:{r['line']}:{r['col']}  {r['kind']} {r['name']}  {r['signature']}  {r['status']}"
+        for r in result
+    )
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if os.name == "nt":
+        # Pipes default to the legacy code page, and -I ignores PYTHONIOENCODING.
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    try:
+        print(main())
+    except (OSError, ValueError, sqlite3.Error, RuntimeError) as e:
+        sys.exit(f"codepeek: {e}")
+    except ImportError as e:
+        # Compiled dependencies only load on the Python versions they were built for.
+        sys.exit(f"codepeek: {e}. This is Python {sys.version.split()[0]}, use 3.12 to 3.14")
+    except KeyboardInterrupt:
+        sys.exit(130)

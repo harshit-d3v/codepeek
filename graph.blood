@@ -1,0 +1,117 @@
+namespace codepeek
+
+@derive(std.Json)
+pub struct Edge { source: str, target: str }
+@derive(std.Json)
+pub struct Network { edges: Vec<Edge>, roots: Vec<str>, depth: u64, cycles: bool }
+@derive(std.Json)
+pub struct Step { path: str, via: str, distance: u64 }
+
+priv fn connect(mut adj: Map<str,Vec<str>>, a: str, b: str) {
+    let row = adj.remove(a) ?? []
+    row.push(b.clone())
+    adj.insert(a.clone(),move row)
+}
+
+pub fn walk(net: Network) -> Vec<Step> {
+    let adj: Map<str,Vec<str>> = Map.new()
+    for edge in net.edges { connect(mut adj,edge.source,edge.target) }
+    let visited: Set<str> = Set.new()
+    let queue: Vec<Step> = []
+    for root in net.roots {
+        if visited.insert(root.clone()) {
+            queue.push(Step { path:root.clone(),via:"",distance:0 })
+        }
+    }
+    let i: u64 = 0
+    while i < queue.len() {
+        let node = queue[i].path.clone()
+        let depth = queue[i].distance+1
+        i += 1
+        if depth > net.depth { continue }
+        if adj.get_view(node) is .Some(children) {
+            for target in children.view_of() {
+                if visited.insert(target.clone()) {
+                    queue.push(Step { path:target.clone(),via:node.clone(),distance:depth })
+                }
+            }
+        }
+    }
+    queue
+}
+
+/// Iterative Kosaraju passes. A closing frame records DFS finish order.
+priv struct Frame { name: str, closing: bool }
+priv fn visit(root: str, adj: Map<str,Vec<str>>, mut seen: Set<str>, mut order: Vec<str>) {
+    let stack: Vec<Frame> = [Frame { name:root.clone(),closing:false }]
+    while !stack.is_empty() {
+        let frame = stack.pop() ?? Frame { name:"",closing:false }
+        if frame.closing {
+            order.push(frame.name.clone())
+        } else if seen.insert(frame.name.clone()) {
+            stack.push(Frame { name:frame.name.clone(),closing:true })
+            if adj.get_view(frame.name) is .Some(children) {
+                for child in children.view_of() {
+                    if !seen.contains(child) { stack.push(Frame { name:child.clone(),closing:false }) }
+                }
+            }
+        }
+    }
+}
+
+pub fn cycles(edges: Vec<Edge>) -> Vec<Vec<str>> {
+    let forward: Map<str,Vec<str>> = Map.new()
+    let reverse: Map<str,Vec<str>> = Map.new()
+    let loops: Set<str> = Set.new()
+    for edge in edges {
+        connect(mut forward,edge.source,edge.target)
+        connect(mut reverse,edge.target,edge.source)
+        if edge.source == edge.target { let _ = loops.insert(edge.source.clone()) }
+    }
+    let seen: Set<str> = Set.new()
+    let ordered: Vec<str> = []
+    for key in forward.keys_view() { visit(key,forward,mut seen,mut ordered) }
+    let done: Set<str> = Set.new()
+    let groups: Vec<Vec<str>> = []
+    while !ordered.is_empty() {
+        let key = ordered.pop() ?? ""
+        if done.contains(key) { continue }
+        let group: Vec<str> = []
+        visit(key,reverse,mut done,mut group)
+        if group.len()>1 || loops.contains(key) {
+            group.sort()
+            groups.push(move group)
+        }
+    }
+    groups
+}
+
+pub fn graph(data: str) -> str {
+    let n = std.json.decode<Network>(data) ?? Network { edges:[],roots:[],depth:0,cycles:false }
+    if n.cycles { std.json.encode(cycles(n.edges)) } else { std.json.encode(walk(n)) }
+}
+
+test "cycles and shortest distance" {
+    let net = Network { roots:["a"],depth:2,cycles:false,edges:[
+        Edge { source:"a",target:"b" },Edge { source:"b",target:"a" },Edge { source:"b",target:"c" }] }
+    assert cycles(net.edges).len() == 1
+    assert walk(net)[2].distance == 2
+}
+
+/// The frontier contains only indexed files. The incoming index avoids touching
+/// imports in unrelated components. Preserve parent order for shortest-path ties.
+pub fn graph_query(mode: str) -> str {
+    match mode {
+        "impact" => """
+            select distinct f.key parent, i.target source, i.path target
+            from json_each(:frontier) f cross join imports i indexed by incoming
+            where i.target=f.value
+            order by parent, target limit :budget
+            """,
+        "roots" => """
+            select distinct path from symbols where name=:q or qualified=:q
+            order by path limit :budget
+            """,
+        _ => "select path source,target from dependencies order by 1,2 limit :lim offset :off",
+    }
+}

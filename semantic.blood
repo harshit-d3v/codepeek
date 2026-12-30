@@ -1,0 +1,38 @@
+namespace codepeek
+
+pub fn cosine(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    if a.len() != b.len() || a.len() == 0 { return 0.0 }
+    let dot: f64 = 0.0
+    let left: f64 = 0.0
+    let right: f64 = 0.0
+    for i in 0..a.len() {
+        dot += a[i]*b[i]
+        left += a[i]*a[i]
+        right += b[i]*b[i]
+    }
+    if left==0.0 || right==0.0 { return 0.0 }
+    dot/(left.sqrt()*right.sqrt())
+}
+
+@derive(std.Json)
+pub struct Candidate { id: u64, vector: Vec<f64>, lexical: f64 }
+@derive(std.Json)
+pub struct Batch { vector: Vec<f64>, candidates: Vec<Candidate> }
+@derive(Copy, std.Json)
+pub struct Similarity { id: u64, score: f64 }
+
+pub fn hybrid(data: str) -> str {
+    let batch = std.json.decode<Batch>(data) ?? Batch { vector:[], candidates:[] }
+    let rows: Vec<Similarity> = []
+    for r in batch.candidates {
+        let similarity = cosine(batch.vector,r.vector)
+        rows.push(Similarity { id:r.id,score:0.75*similarity+0.25*r.lexical })
+    }
+    std.json.encode(rows)
+}
+
+test "cosine geometry" {
+    assert cosine([1.0,0.0],[0.0,1.0]) == 0.0
+    assert cosine([0.0,2.0],[0.0,3.0]) == 1.0
+    assert cosine([0.0,2.0],[0.0,-2.0]) == -1.0
+}

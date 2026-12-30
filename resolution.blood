@@ -1,0 +1,85 @@
+namespace codepeek
+
+/// Resolve against the current file set, including newly added import targets.
+/// A unique lexical candidate still lacks type and runtime evidence.
+pub fn relationship_sql(cmd: str) -> str {
+    if cmd=="unused" {
+        return """
+            select s.path,s.name,s.kind,s.line,s.col,s.signature,
+              'low confidence - no indexed name reference, external use possible' status
+            from symbols s
+            where kind in ('function','method','class') and name not in ('main','__init__')
+              and name not glob 'test*'
+              and not exists(select 1 from occurrences r where r.name=s.name and r.kind in ('ref','call','binding'))
+            order by path,line limit :lim offset :off
+            """
+    }
+    if cmd=="dependencies" {
+        return "select target path,'IMPORTS' relation from dependencies where path=:q order by 1 limit :lim offset :off"
+    }
+    if cmd=="dependents" {
+        return "select path,'IMPORTS' relation from dependencies where target=:q order by 1 limit :lim offset :off"
+    }
+    let predicate = match cmd {
+        "callees" => "r.kind='call' and (r.owner=:q or substr(r.owner,-length(:q)-1)='.'||:q)",
+        "callers" => "r.kind='call' and (r.original=:q or r.name=:q)",
+        _ => "(r.original=:q or r.name=:q)",
+    }
+    // Restrict both direct and aliased matches before visiting the bindings.
+    let access = if cmd=="callees" { "" } else { "indexed by by_name" }
+    let narrow = if cmd=="callees" { "" } else {
+        "and h.name in (select :q union select alias from occurrences indexed by by_name where kind='binding' and name=:q)"
+    }
+    """
+    with calls_and_refs as (
+        select h.id,f.path,h.name,h.kind,h.line,h.col,h.owner,h.file_id,h.alias receiver,
+               coalesce(b.name,h.name) original,coalesce(b.owner,i.name) module
+        from occurrences h $access join files f using(file_id)
+        left join occurrences b on h.alias='' and b.file_id=h.file_id and b.kind='binding' and b.alias=h.name
+        left join occurrences i on h.alias<>'' and i.file_id=h.file_id and i.kind='import' and i.alias=h.alias
+        where h.kind in ('call','ref') $narrow
+    ), selected as (
+        select distinct r.* from calls_and_refs r where $predicate
+        order by path,line,col limit :lim offset :off
+    ), visible as (
+        select r.id ref_id, r.module, r.original, s.path file, s.line loc,
+               dense_rank() over (
+                   partition by r.id,r.module,r.original order by length(s.owner) desc
+               ) priority
+        from selected r join symbols s on s.name=r.original
+        where (r.module is null and s.path=r.path and (
+                    (r.receiver='' and (
+                        s.owner='' or (substr(r.owner||'.',1,length(s.owner)+1)=s.owner||'.'
+                          and not exists (
+                              select 1 from symbols parent where parent.path=s.path
+                              and parent.qualified=s.owner and parent.kind in ('class','interface')
+                              and r.owner<>s.owner
+                          ))
+                    ))
+                    or (r.receiver in ('self','this','cls') and s.owner<>''
+                        and substr(r.owner,1,length(s.owner)+1)=s.owner||'.')
+              ))
+           or (s.owner='' and s.path in
+               (select target from imports i where i.path=r.path and i.module=r.module))
+    ), matches as (
+        select * from visible where priority=1 order by ref_id,file,loc
+    )
+    select r.id,r.path,r.name,r.original,r.module,r.receiver,r.kind,r.line,r.col,r.owner,
+           (select signature from hit_lines l where l.file_id=r.file_id and l.line=r.line) signature,
+           group_concat(m.file||':'||m.loc) candidates,
+           case count(m.loc) when 0 then 'unresolved' when 1 then 'potential' else 'ambiguous' end status
+    from selected r left join matches m on m.ref_id=r.id and m.module is r.module and m.original=r.original
+    group by r.id,r.module,r.original order by r.path,r.line,r.col
+    """
+}
+
+test "call and reference plans differ" {
+    assert relationship_sql("callers").contains("kind='call'")
+    assert !relationship_sql("references").contains("kind='call'")
+}
+
+test "attribute calls require receiver evidence" {
+    let sql = relationship_sql("callers")
+    assert sql.contains("i.alias=h.alias")
+    assert sql.contains("r.receiver in")
+}

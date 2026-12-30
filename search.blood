@@ -1,0 +1,128 @@
+namespace codepeek
+
+/// One edit, including an adjacent transposition. Byte costs favor ASCII identifiers.
+priv fn near(a: str, b: str) -> bool {
+    if a.len() > b.len() { return near(b,a) }
+    if b.len() > a.len()+1 || a.len() < 3 { return false }
+    let i: u64 = 0
+    while i < a.len() && a.byte(i) == b.byte(i) { i += 1 }
+    if i == a.len() { return true }
+    let j = i+1
+    if a.len() == b.len() {
+        if j < a.len() && a.byte(i) == b.byte(j) && b.byte(i) == a.byte(j) { j += 1 }
+    } else { j = i }
+    while j < a.len() {
+        if a.byte(j) != b.byte(j + (b.len()-a.len())) { return false }
+        j += 1
+    }
+    true
+}
+
+pub fn rank(name: str, q: str) -> u64 {
+    if name == q { return 100 }
+    if name.starts_with(q) { return 90 }
+    if name.contains(q) { return 75 }
+    if near(name,q) { return 60 }
+    let i: u64 = 0
+    for j in 0..name.len() {
+        if name.byte(j) == q.byte(i) {
+            i += 1
+            if i == q.len() { return 40 }
+        }
+    }
+    0
+}
+
+@export("cp_rank")
+pub fn score(a: [u8], b: [u8]) -> u64 {
+    rank(std.text.from_utf8_slice(a) ?? "", std.text.from_utf8_slice(b) ?? "")
+}
+
+pub fn query(cmd: str) -> str {
+    let filter = " and (:lang='' or f.lang=:lang) and (:kind='' or h.kind=:kind) and instr(f.path,:path)>0 and (:file='' or f.path=:file or substr(f.path,-length(:file)-1)='/'||:file)"
+    let base = "select h.path,h.name,h.kind,h.line,h.col,h.owner,h.signature,h.status,h.qualified,h.end,h.first,h.last,h.alias,h.symbol_id,f.lang, "
+    // Exact matches tie, so a common name must not list only the test doubles that sort first.
+    let order = if cmd=="definition" { "test_path(h.path)," } else { "" }
+    let tail = "h.path,h.line,h.col limit :lim offset :off"
+    let cond = match cmd {
+        "prefix" => "90 score from hits h join files f using(path) where kind not in ('call','ref','import','binding','error') and name like :prefix escape '!'",
+        // Seek each key separately so SQLite can use the partial indexes.
+        "definition" => """
+            100 score from hits h join files f using(path)
+            where kind not in ('call','ref','import','binding','error')
+              and h.id in (
+                  select id from occurrences where name=:q and kind not in ('call','ref','import','binding','error')
+                  union select id from occurrences where qualified=:q and kind not in ('call','ref','import','binding','error')
+                  union select id from occurrences where symbol_id=:q
+                  union select o.id from occurrences o join files m using(file_id)
+                      where :leaf<>'' and o.name=:leaf
+                      and o.kind not in ('call','ref','import','binding','error')
+                      and module_match(m.path,o.qualified,:q)
+              )
+            """,
+        // Score only declaration names. Never return the body of a guessed match.
+        "suggest" => """
+            rank_name(h.name,:q) score from hits h join files f using(path)
+            where h.id in (
+                select id from occurrences indexed by symbol_prefix
+                where kind not in ('call','ref','import','binding','error')
+                and length(name) between length(:q)-1 and length(:q)+48
+                and rank_name(name,:q)>=:minimum
+            )
+            """,
+        "symbols" => "100 score from hits h join files f using(path) where kind not in ('call','ref','import','binding','error') and (:q='' or h.path=:q)",
+        "references" => "100 score from hits h join files f using(path) where kind in ('call','ref') and name=:q",
+        "callers" => "100 score from hits h join files f using(path) where kind='call' and (name=:q or qualified=:q)",
+        _ => "rank_name(name,:q) score from hits h join files f using(path) where kind not in ('call','ref','import','binding','error') and score>0",
+    }
+    "$base$cond$filter order by score desc,$order$tail"
+}
+
+test "fuzzy scores" {
+    assert rank("login","login") > rank("loginuser","login")
+    assert rank("login","logni") == 60
+    assert rank("get_user_info","gui") == 40
+    assert rank("set","dog") == 0
+}
+
+/// Accept a pasted declaration or call without turning arbitrary prose into a name.
+pub fn symbol_query(raw: str) -> str {
+    let q = raw.trim()
+    if q.starts_with("sym:") { return q }
+    if q.len() > 1 && q.starts_with("`") && q.ends_with("`") {
+        q = q[1..q.len()-1].trim()
+    }
+    let parts = q.replace("\t"," ").split(" ")
+    let declared = false
+    for token in parts {
+        if token.is_empty() { continue }
+        if !declared {
+            match token {
+                "pub" | "async" | "export" | "default" | "static" | "public" | "private" => { continue },
+                "fn" | "def" | "func" | "function" | "class" | "struct" | "interface" | "trait" | "enum" | "type" | "const" | "let" | "var" => {
+                    declared = true
+                    continue
+                },
+                _ => {},
+            }
+        }
+        let name = if declared { token.clone() } else { q.clone() }
+        let stop = name.find("(") ?? name.len()
+        name = name[0..stop].trim().replace("::",".")
+        if declared && name.ends_with(":") { name = name[0..name.len()-1].clone() }
+        if name.is_empty() || name.contains(" ") { return q }
+        return name
+    }
+    q
+}
+
+test "normalize symbol requests without dropping owners" {
+    assert symbol_query(" async def  User.login(self, name): ") == "User.login"
+    assert symbol_query("pub fn run()") == "run"
+    assert symbol_query("export default function save(id)") == "save"
+    assert symbol_query("class Ω:") == "Ω"
+    assert symbol_query("Counter::increment()") == "Counter.increment"
+    assert symbol_query("sym:012") == "sym:012"
+    assert symbol_query("login flow") == "login flow"
+    assert symbol_query("type") == "type"
+}

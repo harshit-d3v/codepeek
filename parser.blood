@@ -1,0 +1,162 @@
+namespace codepeek
+
+pub fn language(ext: str) -> str {
+    match ext {
+        "py" | "pyi" => "python",
+        "blood" => "blood",
+        "js" | "jsx" | "mjs" | "cjs" => "javascript",
+        "ts" | "tsx" => "typescript",
+        "rs" => "rust", "go" => "go", "java" => "java",
+        "c" | "h" => "c", "cpp" | "hpp" | "cc" => "cpp",
+        "rb" => "ruby", "cs" => "csharp", "kt" => "kotlin",
+        "md" => "markdown", "yml" => "yaml", "sh" => "shell",
+        "php" | "dart" | "swift" | "yaml" | "json" | "sql" | "html" | "css" | "toml" | "txt" => ext.clone(),
+        _ => "unknown",
+    }
+}
+
+@derive(std.Json)
+pub struct Hit {
+    name: str, kind: str, line: u64, col: u64, owner: str, qualified: str, end: u64, first: u64, last: u64, alias: str
+}
+
+priv fn word(b: u8) -> bool {
+    b >= 128 || b == 95 || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+}
+
+priv fn declaration(w: str) -> str {
+    match w {
+        "fn" | "def" | "function" | "func" => "function",
+        "let" | "var" => "variable",
+        "const" => "constant",
+        "struct" | "enum" | "class" | "trait" | "type" | "namespace" | "interface" => w.clone(),
+        _ => "",
+    }
+}
+
+pub fn parse(lang: str, source: str) -> Vec<Hit> {
+    let rows: Vec<Hit> = []
+    let owner = ""
+    let line: u64 = 0
+    let offset: u64 = 0
+    let depth: u64 = 0
+    let current: u64 = 0
+    let clause = false
+    let in_body = false
+    let multiline = false
+    let ns = ""
+    for s in source.split("\n") {
+        line += 1
+        let base = offset
+        offset += s.len()+1
+        let i: u64 = 0
+        let previous = ""
+        if lang == "python" && !s.is_empty() && word(s.byte(0)) { owner = "" }
+        while i < s.len() {
+            let b = s.byte(i)
+            if lang=="blood" && b==34 && i+2<s.len() && s.byte(i+1)==34 && s.byte(i+2)==34 {
+                multiline = !multiline
+                i += 3
+                continue
+            }
+            if multiline {
+                i += 1
+                continue
+            }
+            if b == 35 || (b == 47 && i+1 < s.len() && s.byte(i+1) == 47) { break }
+            if b == 34 || b == 39 {
+                i += 1
+                while i < s.len() {
+                    let c = s.byte(i)
+                    i += 1
+                    if c == b { break }
+                    if c == 92 && i < s.len() { i += 1 }
+                }
+                continue
+            }
+            if lang=="blood" && b==123 {
+                // A top-level effect or contract block belongs to the signature.
+                if depth==0 && current>0 {
+                    in_body = !clause
+                    clause = false
+                }
+                depth += 1
+            }
+            if lang=="blood" && b==125 && depth>0 {
+                depth -= 1
+                if depth==0 && current>0 && in_body {
+                    rows[current-1].end = line
+                    rows[current-1].last = base+i+1
+                    current = 0
+                    in_body = false
+                    owner = ""
+                }
+            }
+            if !word(b) {
+                if b != 32 && b != 9 { previous = "" }
+                i += 1
+                continue
+            }
+            let start = i
+            while i < s.len() && word(s.byte(i)) { i += 1 }
+            if previous=="fn" || previous=="namespace" {
+                while i+1<s.len() && s.byte(i)==46 && word(s.byte(i+1)) {
+                    i += 1
+                    while i<s.len() && word(s.byte(i)) { i += 1 }
+                }
+            }
+            if i-start>1024 { previous = ""
+                continue }
+            let name = s[start..i].clone()
+            while i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+            if lang=="blood" && current>0 && depth==0 {
+                clause = name=="needs" || name=="fails" || name=="from" || name=="ensures"
+            }
+            let kind = declaration(previous)
+            if kind.is_empty() && i < s.len() && s.byte(i) == 40 && name != "if" && name != "while" {
+                kind = "call"
+            }
+            if !kind.is_empty() {
+                if rows.len()>=50000 { break }
+                let qualified = if ns.is_empty() || kind=="namespace" { name.clone() } else { "$ns.$name" }
+                if kind=="namespace" { ns = name.clone() }
+                if kind=="function" {
+                    owner = qualified.clone()
+                    current = rows.len()+1
+                }
+                rows.push(Hit { name: name.clone(), kind: kind.clone(), line, col: start+1, owner: owner.clone(), qualified:qualified.clone(), end:line, first:base+start, last:base+i, alias:"" })
+            }
+            previous = name.clone()
+        }
+    }
+    rows
+}
+
+test "definitions and call sites" {
+    let r = parse("python", "def run():\n    login() # hidden()\n")
+    assert r.len() == 2
+    assert r[1].owner == "run" && r[1].col == 5
+    assert parse("blood", "pub fn hello() {}")[0].kind == "function"
+}
+test "language detection" { assert language("py") == "python" }
+
+test "Blood multiline extent and namespace" {
+    let rows = parse("blood","namespace sample.api\npub fn login() {\n    run()\n}\n")
+    assert rows[1].qualified == "sample.api.login"
+    assert rows[1].end == 4
+    assert rows[2].owner == "sample.api.login"
+}
+
+test "effect clauses are not bodies" {
+    let rows = parse("blood","pub fn load() needs { std.sys.Fs }\nfails\n{ std.Malformed }\nensures { r => true } {\n    fetch()\n}\nnext()")
+    assert rows[0].end == 6
+    assert rows[1].owner == "load"
+    assert rows[2].owner == ""
+}
+
+test "multiline string contents are opaque" {
+    let rows = parse("blood","pub fn query() {\n    let sql = \"\"\"\n} fake()\n\"\"\"\n    run()\n}")
+    assert rows[0].end == 6
+    assert rows.len() == 3
+    assert rows[2].owner == "query"
+}

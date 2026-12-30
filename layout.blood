@@ -1,0 +1,38 @@
+namespace codepeek
+
+@derive(std.Json)
+pub struct Node { path: str, x: u64, y: u64 }
+
+/// Three columns for upstream, selected and downstream modules.
+pub fn layout(edges: Vec<Edge>, focus: str) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    let seen: Set<str> = Set.new()
+    let left: u64 = 52
+    let right: u64 = 52
+    for edge in edges {
+        if edge.target == focus && edge.source != focus && seen.insert(edge.source.clone()) {
+            nodes.push(Node { path:edge.source.clone(),x:120,y:left })
+            left += 62
+        }
+    }
+    for edge in edges {
+        if edge.source == focus && edge.target != focus && seen.insert(edge.target.clone()) {
+            nodes.push(Node { path:edge.target.clone(),x:660,y:right })
+            right += 62
+        }
+    }
+    nodes.push(Node { path:focus.clone(),x:390,y:(std.num.max(left,right)+42)/2 })
+    nodes
+}
+
+pub fn neighborhood(s: str) -> str {
+    let net = std.json.decode<Network>(s) ?? Network { roots:[],depth:0,edges:[],cycles:false }
+    if net.roots.is_empty() { return "[]" }
+    std.json.encode(layout(net.edges,net.roots[0]))
+}
+
+test "bidirectional layout deduplicates nodes" {
+    let nodes = layout([Edge {source:"a",target:"b"}, Edge {source:"b",target:"a"}],"a")
+    assert nodes.len()==2
+    assert nodes[0].x == 120
+}

@@ -1,0 +1,67 @@
+namespace codepeek
+
+@derive(std.Json)
+pub struct Event {
+    tag: str, name: str, line: u64, col: u64, end: u64,
+    first: u64, last: u64, alias: str
+}
+
+priv fn classify(tag: str) -> str {
+    match tag {
+        "function_item" | "function_signature" | "function_definition" | "function_declaration" | "arrow_function" | "generator_function_declaration" => "function",
+        "method_declaration" | "method" | "method_definition" | "method_signature" => "method",
+        "struct_item" | "struct_specifier" | "struct_declaration" => "struct",
+        "trait_item" => "trait",
+        "enum_item" => "enum",
+        "constructor_declaration" => "constructor",
+        "class_definition" | "class_declaration" => "class",
+        "interface_declaration" => "interface",
+        "enum_declaration" => "enum",
+        "type_alias_declaration" => "type",
+        "variable_declarator" | "assignment" => "variable",
+        "public_field_definition" | "field_definition" => "field",
+        "relative_module" | "import" | "binding" | "call" | "ref" | "error" => tag.clone(),
+        _ => "",
+    }
+}
+
+pub fn analyze(events: Vec<Event>) -> Vec<Hit> {
+    let result: Vec<Hit> = []
+    let scopes: Vec<u64> = []
+    let module = ""
+    for e in events {
+        let kind = classify(e.tag)
+        if kind.is_empty() { continue }
+        while scopes.len()>0 && result[scopes[scopes.len()-1]].last <= e.first {
+            let _ = scopes.pop() ?? 0
+        }
+        let owner = ""
+        if scopes.len()>0 {
+            let parent = scopes[scopes.len()-1]
+            owner = result[parent].qualified.clone()
+            if kind == "function" && result[parent].kind == "class" { kind = "method" }
+        }
+        if owner.len()>1024 { owner = "" }
+        let name = e.name.clone()
+        if kind == "relative_module" {
+            kind = "import"
+            name = "$module$name"
+        } else if kind == "import" {
+            name = name.replace("\"","").replace("'","")
+            module = name.clone()
+        }
+        if kind == "binding" { owner = module.clone() }
+        let qualified = if owner.is_empty() { name.clone() } else { "$owner.$name" }
+        if kind == "class" || kind == "function" || kind == "method" || kind == "interface" {
+            scopes.push(result.len())
+        }
+        result.push(Hit { name: name.clone(), kind: kind.clone(), line:e.line, col:e.col,
+            owner:owner.clone(), qualified:qualified.clone(), end:e.end, first:e.first, last:e.last, alias:e.alias.clone() })
+    }
+    result
+}
+
+test "grammar classification" {
+    assert classify("interface_declaration") == "interface"
+    assert classify("arrow_function") == "function"
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "codepeek": {
+        "type": "local",
+        "command": ["/path/to/codepeek/codepeek", "mcp", "--dynamic", "--repo", "/path/to/project"]
+      }
+    }
+  }
+}

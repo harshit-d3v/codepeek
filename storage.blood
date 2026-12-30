@@ -1,0 +1,141 @@
+namespace codepeek
+
+/// Each version transition is atomic and independent of source data.
+pub fn migration(version: str) -> str {
+    match version {
+        "0" => """
+        pragma journal_mode=wal;
+        create table if not exists files(path text primary key,lang text,lines integer);
+        create table if not exists hits(path text references files on delete cascade,name text,kind text,line integer,col integer,owner text,signature text,status text);
+        create index if not exists by_name on hits(name);
+        create index if not exists by_file on hits(path);
+        """,
+        "1" => """
+            begin immediate;
+            alter table files add column size integer;
+            alter table files add column mtime integer;
+            alter table files add column ctime integer;
+            alter table files add column fingerprint text;
+            alter table files add column indexed integer;
+            create index fingerprints on files(fingerprint);
+            create index languages on files(lang);
+            create index kinds on hits(kind);
+            create virtual table chunks using fts5(source, path unindexed, tokenize='unicode61');
+            create table repositories(root text primary key, parser text);
+            create table indexing_runs(started integer, indexed integer, deleted integer);
+            pragma user_version=1;
+            commit;
+            """,
+        "2" => """
+            begin immediate;
+            alter table hits add column qualified text;
+            alter table hits add column end integer;
+            alter table hits add column first integer;
+            alter table hits add column last integer;
+            alter table hits add column alias text;
+            create index qualified_names on hits(qualified);
+            create index locations on hits(path,line);
+            create index owners on hits(owner);
+            create table imports(path text references files on delete cascade,module text,target text,primary key(path,module,target));
+            create index incoming on imports(target);
+            create view dependencies as select distinct i.path,i.target from imports i join files f on i.target=f.path;
+            create view symbols as select rowid id,* from hits where kind not in ('call','ref','import','binding','error');
+            create view diagnostics as select * from hits where kind='error';
+            create view symbol_references as select r.rowid id,r.*,coalesce(b.name,r.name) original,b.owner module
+              from hits r left join hits b on b.path=r.path and b.kind='binding' and b.alias=r.name
+              where r.kind in ('call','ref');
+            pragma user_version=2;
+            commit;
+            """,
+        "3" => """
+            begin immediate;
+            create index symbol_prefix on hits(name collate nocase);
+            create index call_binding on hits(path,kind,alias);
+            create index symbol_path on hits(path,name);
+            pragma user_version=3;
+            commit;
+            """,
+        // Preserve all existing parser results, assigning overload ordinals
+        // in the same insertion order used by subsequent per-file updates.
+        "4" => """
+            begin immediate;
+            alter table hits add column symbol_id text;
+            with ranked as (
+                select id, path, qualified, kind,
+                    row_number() over (partition by path, qualified, kind order by id) ordinal
+                from symbols
+            )
+            update hits set symbol_id=stable_symbol(r.path,r.qualified,r.kind,r.ordinal)
+            from ranked r where hits.rowid=r.id;
+            create unique index symbol_identity on hits(symbol_id);
+            pragma user_version=4;
+            commit;
+            """,
+        // Keep explicit IDs across compaction. The FTS row and embeddings refer
+        // to the old file and hit rowids respectively.
+        "5" => """
+            begin immediate;
+            alter table files add column file_id integer;
+            update files set file_id=rowid;
+            create unique index file_ids on files(file_id);
+
+            create table hit_lines(
+                file_id integer references files(file_id) on delete cascade,
+                line integer, signature text, primary key(file_id,line)
+            ) without rowid;
+            create table occurrences(
+                id integer primary key,
+                file_id integer not null references files(file_id) on delete cascade,
+                name text,kind text,line integer,col integer,owner text,status text,
+                qualified text,end integer,first integer,last integer,alias text,symbol_id text
+            );
+            insert into hit_lines
+                select f.file_id,h.line,h.signature from hits h join files f using(path)
+                where h.line is not null group by h.path,h.line;
+            insert into occurrences
+                select h.rowid,f.file_id,name,kind,line,col,owner,status,qualified,end,first,last,alias,symbol_id
+                from hits h join files f using(path);
+            drop view symbols;
+            drop view diagnostics;
+            drop view symbol_references;
+            drop table hits;
+
+            create index locations on occurrences(file_id,line);
+            create index by_name on occurrences(name);
+            create index kinds on occurrences(kind);
+            create index binding_alias on occurrences(file_id,alias) where kind='binding';
+            create index import_alias on occurrences(file_id,alias) where kind='import';
+            create unique index symbol_identity on occurrences(symbol_id) where symbol_id is not null;
+            create index symbol_prefix on occurrences(name collate nocase)
+                where kind not in ('call','ref','import','binding','error');
+            create index qualified_names on occurrences(qualified)
+                where kind not in ('call','ref','import','binding','error');
+            create index symbol_path on occurrences(file_id,name)
+                where kind not in ('call','ref','import','binding','error');
+
+            create view hits as
+                select o.id,f.path,o.name,o.kind,o.line,o.col,o.owner,
+                    (select signature from hit_lines l where l.file_id=o.file_id and l.line=o.line) signature,
+                    o.status,o.qualified,o.end,o.first,o.last,o.alias,o.symbol_id
+                from occurrences o join files f using(file_id);
+            create view symbols as select * from hits where kind not in ('call','ref','import','binding','error');
+            create view diagnostics as select * from hits where kind='error';
+            create view symbol_references as
+                select r.*,coalesce(b.name,r.name) original,b.owner module
+                from hits r join files f using(path)
+                left join occurrences b on b.file_id=f.file_id and b.kind='binding' and b.alias=r.name
+                where r.kind in ('call','ref');
+            pragma user_version=5;
+            commit;
+            """,
+        _ => "",
+    }
+}
+
+test "ordered migrations" {
+    assert migration("1").contains("user_version=1")
+    assert migration("2").contains("user_version=2")
+    assert migration("3").contains("user_version=3")
+    assert migration("4").contains("user_version=4")
+    assert migration("5").contains("user_version=5")
+}

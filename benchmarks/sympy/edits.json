@@ -1,0 +1,56 @@
+{
+  "sympy/utilities/misc.py": [
+    75,
+    90,
+    [
+      "    prefix = 'r' if '\\\\' in s else ''",
+      "    width = c - 2 - len(prefix)",
+      "    if width < 1 and s:",
+      "        raise ValueError('line width too small for a string literal')",
+      "    out = []",
+      "    start = 0",
+      "    while start < len(s):",
+      "        part = s[start:start + width].partition(q)[0]",
+      "        # A raw literal cannot end in an odd number of backslashes.",
+      "        if prefix and (len(part) - len(part.rstrip('\\\\'))) % 2:",
+      "            part = part[:-1]",
+      "        if part:",
+      "            out.append(prefix + q + part + q)",
+      "            start += len(part)",
+      "        else:",
+      "            out.append(repr(s[start]))",
+      "            start += 1",
+      "    if short and len(out) == 1:",
+      "        return out[0]",
+      "    return '(\\n' + ('\\n'.join(out) or \"''\") + '\\n)'"
+    ]
+  ],
+  "sympy/physics/mechanics/linearize.py": [
+    468,
+    470,
+    [
+      "    original = set(orig_vec)",
+      "    if (len(orig_vec) != len(per_vec) or len(original) != len(orig_vec)",
+      "            or original != set(per_vec)):",
+      "        raise ValueError(\"orig_vec and per_vec must be the same length, \"",
+      "                         \"and contain the same unique symbols.\")"
+    ]
+  ],
+  "sympy/polys/polytools.py": [
+    2502,
+    2512,
+    [
+      "                    f = f.eval(gen, value, auto=auto)",
+      "",
+      "                return f",
+      "            elif isinstance(x, (tuple, list)):",
+      "                values = x",
+      "",
+      "                if len(values) > len(f.gens):",
+      "                    raise ValueError(\"too many values provided\")",
+      "",
+      "                for gen, value in zip(f.gens, values):",
+      "                    f = f.eval(gen, value, auto=auto)"
+    ]
+  ]
+}

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodePeek: local code search for AI coding assistants</title>
+<meta name="description" content="CodePeek indexes your project on your own computer and gives your AI assistant the function, caller or test it asked for, instead of the whole file.">
+<meta name="theme-color" content="#1d2a78">
+<meta property="og:title" content="CodePeek">
+<meta property="og:description" content="Give your AI the lines it needs, not the whole file.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://codepeek-hazel.vercel.app/">
+<meta property="og:image" content="https://codepeek-hazel.vercel.app/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Give your AI the lines it needs, not the whole file. A source file shrunk to a sheet of film, with one function lit up and circled.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%231d2a78' d='M8 0h24v32H0V8z'/%3E%3Cpath fill='%23fff' d='M7 13h18v6H7z'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Inconsolata:wght@400..600&display=swap">
+<link rel="stylesheet" href="style.css">
+<script src="film.js" defer></script>
+<script src="page.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="mark" href="#main">CodePeek</a>
+  <nav aria-label="Page">
+    <a href="#results">Results</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/harshit-d3v/codepeek">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="intro">
+      <h1>Give your AI the lines it needs, not the whole file.</h1>
+      <p>CodePeek is a code search tool for AI coding assistants. It indexes your project on your own computer, then answers with the function, caller or test that was asked for.</p>
+    </div>
+
+    <div class="questions" role="group" aria-label="Example questions">
+      <button type="button" aria-pressed="true" data-answer="cancel">Show me Scheduler.cancel_job</button>
+      <button type="button" aria-pressed="false" data-answer="callers">What calls _schedule_next_run?</button>
+      <button type="button" aria-pressed="false" data-answer="tests">Which tests cover cancel_job?</button>
+    </div>
+
+    <div class="stage">
+      <canvas id="film" role="img" aria-label="All 2,544 lines of two source files shrunk to a sheet of film, with the lines CodePeek returned lit up."></canvas>
+      <div class="reader" aria-live="polite">
+        <article id="cancel">
+          <h2>schedule/__init__.py, lines 150 to 160</h2>
+          <pre tabindex="0"><code>def cancel_job(self, job: "Job") -> None:
+    # docstring omitted through line 155
+    try:
+        logger.debug('Cancelling job "%s"', str(job))
+        self.jobs.remove(job)
+    except ValueError:
+        logger.debug('Cancelling not-scheduled job "%s"', str(job))</code></pre>
+          <p><strong>89 tokens</strong> The whole file is about 7,996.</p>
+        </article>
+        <article id="callers" hidden>
+          <h2>Two places call it</h2>
+          <pre tabindex="0"><code>schedule/__init__.py:657  in Job.do
+schedule/__init__.py:693  in Job.run</code></pre>
+          <p><strong>90 tokens</strong> The whole file is about 7,996.</p>
+        </article>
+        <article id="tests" hidden>
+          <h2>One test for it, and two related ones</h2>
+          <pre tabindex="0"><code>test_schedule.py:1503  test_cancel_job
+test_schedule.py:1496  test_idle_seconds
+test_schedule.py:1525  test_cancel_jobs</code></pre>
+          <p><strong>406 tokens</strong> That includes the code of each test. The whole file is about 16,641.</p>
+        </article>
+      </div>
+    </div>
+    <p class="caption">The film shows the two main files of <a href="https://github.com/dbader/schedule">schedule</a>, an open-source Python library. The answers are real CodePeek output, shortened to fit. Token counts are estimates at four bytes per token.</p>
+  </section>
+
+  <section class="asks">
+    <h2>It also follows the connections between files</h2>
+    <p>Text search finds a word. CodePeek also records which file imports which, and which function calls which. These answers come from the small store app bundled with it.</p>
+    <dl>
+      <div>
+        <dt>How does the app reach the pricing code?</dt>
+        <dd><code>codepeek shortest app.py --to store/pricing.py</code> <span>Through <b>store/orders.py</b>.</span></dd>
+      </div>
+      <div>
+        <dt>What might break if I change pricing?</dt>
+        <dd><code>codepeek impact store/pricing.py</code> <span><b>store/orders.py</b> first, then <b>app.py</b> and the order tests.</span></dd>
+      </div>
+      <div>
+        <dt>Who calls checkout?</dt>
+        <dd><code>codepeek callers checkout</code> <span><b>main</b> in app.py, and two tests.</span></dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="results" id="results">
+    <h2>What we measured</h2>
+    <p>We replayed the same code fixes with plain text search and with CodePeek, and counted all the text sent to the assistant, in tokens. Shorter is better.</p>
+    <div class="tasks">
+      <div class="task">
+        <h3>28% less<span>Three reported issues in SymPy, a large project</span></h3>
+        <dl>
+          <div style="--share:100%"><dt>Text search</dt><dd>35,610</dd></div>
+          <div style="--share:72.3%"><dt>CodePeek</dt><dd>25,758</dd></div>
+        </dl>
+      </div>
+      <div class="task">
+        <h3>3% less<span>Three small fixes in Click, a small project</span></h3>
+        <dl>
+          <div style="--share:77%"><dt>Text search</dt><dd>27,424</dd></div>
+          <div style="--share:74.9%"><dt>CodePeek</dt><dd>26,681</dd></div>
+        </dl>
+      </div>
+    </div>
+    <p class="method">Medians of three runs for SymPy and five for Click, on earlier builds. The steps were fixed in advance, so no AI model made choices. Your own savings will differ.</p>
+
+    <h3>What it won't do</h3>
+    <ul>
+      <li><b>Finish sooner.</b> The SymPy replay took about six seconds either way.</li>
+      <li><b>Fix more bugs.</b> No test so far shows that it does.</li>
+      <li><b>Help much in a small project.</b> Text search is just as good there.</li>
+      <li><b>Index a large project instantly.</b> The first index of about 2,100 files took from 46 seconds to about three minutes, depending on the computer. It used 350 to 400 MB of disk space.</li>
+    </ul>
+  </section>
+
+  <section class="local">
+    <h2>The index stays on your computer</h2>
+    <div>
+      <p>CodePeek keeps its index in one local database file. It has no telemetry and needs no account or online service. Your assistant still sends the lines it reads to its own AI provider, as it does today.</p>
+      <p>Python, JavaScript and TypeScript have the fullest support. Rust, Go, Java, C, C++, C#, PHP, Ruby, Kotlin, Swift and Dart have basic support for finding functions. Any other text file can be searched by its words.</p>
+    </div>
+  </section>
+
+  <section class="install" id="install">
+    <h2>Free and open source</h2>
+    <div>
+      <p>CodePeek is under the MIT licence, so you can use it, change it and share it. It runs on Windows and Linux with Python 3.12, 3.13 or 3.14, and connects to Claude Code and other assistants that support MCP. There is no macOS version yet.</p>
+      <p><a class="action" href="https://github.com/harshit-d3v/codepeek#install">Install CodePeek from GitHub</a></p>
+      <p>Want to help? <a href="https://github.com/harshit-d3v/codepeek/issues/new/choose">Report a bug or suggest an idea</a>, or read <a href="https://github.com/harshit-d3v/codepeek/blob/main/CONTRIBUTING.md">how to contribute</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>The example code is from schedule by Daniel Bader and contributors, used under the <a href="https://github.com/dbader/schedule/blob/master/LICENSE.txt">MIT License</a>.</p>
+</footer>
+</body>
+</html>

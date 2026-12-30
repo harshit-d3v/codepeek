@@ -1,0 +1,117 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" "$BLOOD-linux-x86_64.tar.gz"
+          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          dirname "$(find "$RUNNER_TEMP/blood" -type f -name blood -perm -u+x | head -1)" >> "$GITHUB_PATH"
+      - name: Build and verify
+        run: /usr/bin/time -f 'peak memory %M KiB, %e s' ./scripts/install.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codepeek-linux-x86_64
+          path: libpeek.so
+          if-no-files-found: error
+      - name: Check that the tag names this version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(./codepeek version)" = "$GITHUB_REF_NAME"
+      - name: Package and test the release zip
+        run: ./scripts/package.sh codepeek-linux-x86_64.zip libpeek.so "$RUNNER_TOOL_CACHE"/Python/3.1{2,3,4}.*/x64/bin/python
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-x86_64
+          path: codepeek-linux-x86_64.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "$env:BLOOD-windows-x86_64.zip" -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash $zip).Hash -ne '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc') { throw 'checksum mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          (Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1).DirectoryName >> $env:GITHUB_PATH
+      - name: Build and test the library
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          blood --version
+          blood check
+          blood test
+          blood build codepeek --emit cdylib --emit-header peek.h -o peek.dll
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codepeek-windows-x86_64
+          path: peek.dll
+          if-no-files-found: error
+      - name: Test the Python host
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --only-binary :all: --target .deps -r requirements.txt
+          python -I codepeek doctor
+          python -m unittest discover -s tests -v
+          python -I codepeek index .
+          python tests/ui_smoke.py
+      - name: Package and test the release zip
+        shell: bash
+        run: ./scripts/package.sh codepeek-windows-x86_64.zip peek.dll "${RUNNER_TOOL_CACHE//\\//}"/Python/3.1{2,3,4}.*/x64/python.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x86_64
+          path: codepeek-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - name: Attach the zips to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber codepeek-*.zip
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes codepeek-*.zip
+          fi

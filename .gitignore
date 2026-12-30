@@ -1,0 +1,17 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+*.so
+peek.h
+codepeek-*.zip
+.codepeek/
+__pycache__/
+.venv/
+.deps/
+/.deps

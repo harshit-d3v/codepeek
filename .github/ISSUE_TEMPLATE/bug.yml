@@ -1,0 +1,33 @@
+name: Bug
+description: Something is wrong or missing in a result, or CodePeek stops with an error.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove private code, names and paths before you post. Issues are public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the command you ran, what it printed and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: A small example
+      description: A few lines of code that show the problem, or a link to a public repository.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `codepeek version` prints.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System and Python version
+      placeholder: Windows 11, Python 3.13.5
+    validations:
+      required: true
